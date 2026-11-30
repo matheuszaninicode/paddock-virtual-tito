@@ -31,7 +31,55 @@ submit('pilot',async f=>{const data={};for(const n of ['description','birth_date
 submit('invite',async f=>{const email=val(f,'email').toLowerCase(),code=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(code))),x=>x.toString(16).padStart(2,'0')).join('');ok(await db.from('invites').insert({email,code_hash:hash}));const t='Você está convidado para o Paddock Virtual do Tito! 🏁💚\n'+home+'\nCadastre-se com '+email+' e use o código: '+code;const box=$('invite-result');box.replaceChildren(el('p',t),btn('Copiar convite',async()=>{await navigator.clipboard.writeText(t);msg('Convite copiado!')}));f.reset();await invites()});
 submit('announcement',async f=>{ok(await db.from('announcements').insert({body:val(f,'body')}));f.reset();msg('Comunicado publicado na página inicial.')});
 $('export').append(btn('Exportar recados (.txt)',async()=>{const rows=ok(await db.from('messages').select('name,body,created_at').order('created_at'));const t=rows.map(r=>r.name+' — '+date(r.created_at)+'\n'+r.body).join('\n\n');const u=URL.createObjectURL(new Blob([t],{type:'text/plain;charset=utf-8'}));const a=el('a');a.href=u;a.download='recados-do-tito.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}));
-const g=generation;const p=ok(await db.from('pilot').select('*').single());if(g!==generation)return;for(const n of ['description','birth_date','birth_time','weight','height'])$('pilot').elements[n].value=p[n]||'';await invites();if(g!==generation)return;const rows=ok(await db.from('posts').select('*').order('created_at',{ascending:false}));if(g!==generation)return;for(const r of rows){const a=el('article');const title=el('input');title.value=r.title;title.maxLength=200;const cap=el('textarea');cap.value=r.caption;a.append(el('small',date(r.created_at)),title,cap,btn('Salvar edição',async()=>{if(!title.value.trim())throw Error('Informe um título.');ok(await db.from('posts').update({title:title.value.trim(),caption:cap.value.trim()}).eq('id',r.id));msg('Publicação atualizada!')}),btn('Excluir publicação',async()=>{if(!confirm('Excluir esta publicação?'))return;if(r.media_path)ok(await db.storage.from('pilot-media').remove([r.media_path]));ok(await db.from('posts').delete().eq('id',r.id));await go('admin')},'danger'));$('posts').append(a)}}
+const g=generation;const p=ok(await db.from('pilot').select('*').single());if(g!==generation)return;for(const n of ['description','birth_date','birth_time','weight','height'])$('pilot').elements[n].value=p[n]||'';await invites();if(g!==generation)return;const rows=ok(await db.from('posts').select('*').order('created_at',{ascending:false}));if(g!==generation)return;for(const r of rows){
+const a=el('article');
+const title=el('input');title.value=r.title;title.maxLength=200;
+const cap=el('textarea');cap.value=r.caption;cap.maxLength=5000;
+const media=el('input');media.type='file';media.accept='image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime';
+const mediaLabel=el('label',r.media_path?'Substituir foto ou vídeo (opcional)':'Adicionar foto ou vídeo (opcional)');mediaLabel.append(media);
+const hint=el('p',r.media_path?'Mídia atual: '+(r.media_type==='video'?'vídeo':'foto')+'. Se não selecionar um novo arquivo, ela será mantida.':'Esta publicação ainda não possui mídia.','subtle');
+const titleLabel=el('label','Título');titleLabel.append(title);
+const captionLabel=el('label','Legenda');captionLabel.append(cap);
+let busy=false;
+const save=btn('Salvar edição',async()=>{
+if(busy)return;
+if(!title.value.trim())throw Error('Informe um título.');
+busy=true;del.disabled=true;
+let uploaded=null,committed=false;
+try{
+const file=media.files[0];
+const changes={title:title.value.trim(),caption:cap.value.trim()};
+if(file){
+if(file.size>52428800)throw Error('O arquivo excede 50 MB.');
+const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'}[file.type];
+if(!ext)throw Error('Formato não permitido.');
+const path=crypto.randomUUID()+'.'+ext;
+msg('Enviando nova mídia...');
+ok(await db.storage.from('pilot-media').upload(path,file,{contentType:file.type}));
+uploaded=path;
+changes.media_path=path;changes.media_type=file.type.startsWith('video/')?'video':'image';
+}
+let q=db.from('posts').update(changes).eq('id',r.id);
+if(uploaded)q=r.media_path?q.eq('media_path',r.media_path):q.is('media_path',null);
+const updated=ok(await q.select('id').single());
+if(!updated)throw Error('Não foi possível atualizar a publicação.');
+committed=true;
+let warning=false;
+if(uploaded&&r.media_path){const result=await db.storage.from('pilot-media').remove([r.media_path]);warning=!!result.error}
+await go('admin');
+msg(warning?'Publicação atualizada. Não foi possível remover o arquivo anterior do armazenamento.':'Publicação atualizada!',warning);
+}catch(e){
+if(uploaded&&!committed){
+const state=await db.from('posts').select('media_path').eq('id',r.id).maybeSingle();
+if(!state.error&&state.data?.media_path!==uploaded)await db.storage.from('pilot-media').remove([uploaded]);
+}
+throw e;
+}finally{busy=false;del.disabled=false}
+});
+const del=btn('Excluir publicação',async()=>{if(busy||!confirm('Excluir esta publicação?'))return;busy=true;save.disabled=true;try{const deleted=ok(await db.from('posts').delete().eq('id',r.id).select('media_path').single());if(deleted.media_path)ok(await db.storage.from('pilot-media').remove([deleted.media_path]));await go('admin')}finally{busy=false;save.disabled=false}},'danger');
+a.append(el('small',date(r.created_at)),titleLabel,captionLabel,hint,mediaLabel,el('small','Formatos aceitos: JPG, PNG, WEBP, MP4, WEBM e MOV. Até 50 MB.'),el('div'),save,del);
+$('posts').append(a)
+}}
 async function invites(){const g=generation;const rows=ok(await db.from('invites').select('id,email,active,redeemed_by').order('created_at',{ascending:false}));if(g!==generation)return;const box=$('invites');box.replaceChildren();for(const i of rows){const a=el('article');a.append(el('p',i.email+' · '+(!i.active?'Revogado':i.redeemed_by?'Utilizado':'Aguardando')));if(i.active)a.append(btn('Revogar acesso',async()=>{if(!confirm('Revogar este convite e o acesso vinculado?'))return;if(i.redeemed_by)ok(await db.from('members').update({active:false}).eq('user_id',i.redeemed_by));ok(await db.from('invites').update({active:false}).eq('id',i.id));await invites()},'danger'));box.append(a)}}
 let recovering=location.hash.includes('type=recovery');db.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY'){recovering=true;setTimeout(recovery,0)}});
 function recovery(){clean();app.innerHTML='<section><h2>Crie uma nova senha</h2><form id="newpass"><label>Nova senha<input type="password" name="password" minlength="8" required autocomplete="new-password"></label><button type="submit">Salvar senha</button></form></section>';submit('newpass',async f=>{ok(await db.auth.updateUser({password:f.elements.password.value}));recovering=false;await refresh();msg('Senha atualizada.')})}
